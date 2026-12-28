@@ -788,10 +788,10 @@ spec:
             # so a failing cmd left an empty namespace and this step went on to probe the
             # cluster's own jx namespace (measured on PR 226, 2026-12-28).
             PREVIEW_NAMESPACE="$(sppreview namespace)"
-            : "${PREVIEW_NAMESPACE:?sppreview namespace returned nothing — is this task's leartech-checkers pin too old for the subcommand?}"
+            [ -n "$PREVIEW_NAMESPACE" ] || exit 1
             export PREVIEW_NAMESPACE
             PREVIEW_URL="$(sppreview url -namespace "$PREVIEW_NAMESPACE" -app-name "$PREVIEW_HOST_PREFIX")"
-            : "${PREVIEW_URL:?sppreview url returned nothing for $PREVIEW_NAMESPACE}"
+            [ -n "$PREVIEW_URL" ] || exit 1
             export PREVIEW_URL
 
             # ── PREVIEW_SERVICE_URL: the app's own Service, in the cluster ──
