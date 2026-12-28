@@ -86,6 +86,17 @@ const permissiveKubectl = `#!/bin/sh
 exit 0
 `
 
+// sppreview answers the two questions the env phase asks it. These tests are about the
+// PHASES, not about the deploy, so the answer is the estate's naming for the harness's
+// fixture (owner acme, repo thing, PR 7).
+const stubSPPreview = `#!/bin/sh
+case "$1" in
+  namespace) echo jx-acme-thing-pr-7 ;;
+  url) echo https://myapp-pr7.jx.leartech.com ;;
+  *) exit 0 ;;
+esac
+`
+
 const permissiveCurl = `#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -o) shift; : > "$1";; esac; shift; done
 exit 0
@@ -153,6 +164,7 @@ func newPhaseHarness(t *testing.T) *phaseHarness {
 	h.stub("apt-get", "#!/bin/sh\nexit 0\n")
 	h.stub("kubectl", permissiveKubectl)
 	h.stub("curl", permissiveCurl)
+	h.stub("sppreview", stubSPPreview)
 	h.write(filepath.Join(h.ws, "bin", "prpost"), fakePrpost)
 	if err := os.Chmod(filepath.Join(h.ws, "bin", "prpost"), 0o755); err != nil {
 		t.Fatal(err)
