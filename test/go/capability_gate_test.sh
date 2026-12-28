@@ -24,19 +24,30 @@ ok()  { echo "  ok   $*"; }
 
 # 1. every gated step declares CAPABILITIES from sp-cluster-profile (optional: true — a
 #    cluster without the ConfigMap has no capabilities, it must not fail to START).
-for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
-         tasks/preview/clear-stuck-release.yaml tasks/ai-review/pullrequest.yaml \
-         tasks/end2end/pullrequest.yaml tasks/security-scan/dynamic/pullrequest.yaml; do
+# THE PREVIEW IS NO LONGER GATED (2026-12-28): the catalog's own sppreview now deploys the
+# preview on every cluster, so a `skipped: preview` would read the same as a cluster that chose
+# not to preview. The remaining gates are the build-cluster-only capabilities.
+for f in tasks/ai-review/pullrequest.yaml tasks/end2end/pullrequest.yaml \
+         tasks/security-scan/dynamic/pullrequest.yaml; do
   if grep -q 'name: sp-cluster-profile' "$f" && grep -q 'key: CAPABILITIES' "$f"; then
     ok "$f declares CAPABILITIES"
   else
     bad "$f has no CAPABILITIES keyRef: its gates would read an unset variable"
   fi
 done
+# THE RATCHET THE OTHER WAY: the preview steps must NOT be gated. A preview that silently
+# skips is the defect sppreview and this change exist to remove.
+for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
+         tasks/preview/clear-stuck-release.yaml; do
+  if grep -q 'CAPABILITIES' "$f"; then
+    bad "$f still gates on CAPABILITIES: the preview is fail-closed on every cluster now"
+  else
+    ok "$f has no CAPABILITIES gate"
+  fi
+done
 
 # 2. every gated step actually branches on it, and says `skipped:` when it does not apply.
-for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
-         tasks/preview/clear-stuck-release.yaml tasks/ai-review/pullrequest.yaml \
+for f in tasks/ai-review/pullrequest.yaml \
          tasks/end2end/pullrequest.yaml tasks/security-scan/dynamic/pullrequest.yaml; do
   n=$(grep -c 'CAPABILITIES' "$f" || true)
   if [ "$n" -lt 2 ]; then

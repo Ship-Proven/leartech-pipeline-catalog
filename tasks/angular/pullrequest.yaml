@@ -237,28 +237,101 @@ spec:
           name: ""
           resources: {}
 
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.155
-          name: promote-jx-preview
+        # THE PREVIEW, DEPLOYED BY THE CATALOG'S OWN TOOL — not by `jx preview create`.
+        #
+        # sppreview is the replacement for jx's preview create/gc and it exists for a measured
+        # reason: jx deploys the preview correctly and then cannot FIND it (it asks
+        # serving.knative.dev for a Service URL; this estate routes with Envoy Gateway and has
+        # no IngressClass), so the step fails on `could not detect a preview URL` after a good
+        # deploy. sppreview runs the same preview helmfile and reads the URL from the HTTPRoute
+        # Envoy actually serves. See go/sppreview — and tasks/go/pullrequest.yaml, which has run
+        # it since the go lane was moved; this brings the angular lane onto the same tool.
+        #
+        # NO CAPABILITY GATE. The preview is what every customer's pipeline does now, so it is
+        # fail-closed: if the preview cannot deploy, the PR says so. It used to print
+        # `skipped: preview — this cluster has no preview world` and exit 0, which made a
+        # cluster that could not preview look like a cluster that chose not to.
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.36
+          name: preview
           resources: {}
           env:
-          - name: CAPABILITIES
+          - name: DOMAIN
             valueFrom:
               configMapKeyRef:
                 name: sp-cluster-profile
-                key: CAPABILITIES
+                key: DOMAIN
+                optional: true
+          - name: DOCKER_REGISTRY
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: DOCKER_REGISTRY
+                optional: true
+          - name: DOCKER_REGISTRY_ORG
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: DOCKER_REGISTRY_ORG
+                optional: true
+          # THE CHART REPOSITORY THE CLUSTER PUBLISHES. A customer's is not derivable from the two
+          # registry keys (apps repo `…/apps`, charts repo `…/app-charts`), so read the answer.
+          - name: CHART_REPOSITORY
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CHART_REPOSITORY
+                optional: true
+          - name: FORGE_API_URL
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: FORGE_API_URL
+                optional: true
+          - name: LEARTECH_AUTH_SERVER_URL
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: AUTH_SERVER_URL
+                optional: true
+          - name: LEARTECH_AUTH_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_ID
+                optional: true
+          - name: LEARTECH_AUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_SECRET
                 optional: true
           script: |
-            #!/usr/bin/env sh
-            set -e
-            caps=" ${CAPABILITIES:-} "
-            case "$caps" in
-              *" preview "*) ;;
-              *) echo 'skipped: preview — this cluster has no preview world (CAPABILITIES in sp-cluster-profile does not list preview)'
-                 exit 0 ;;
-            esac
-            [ -f /workspace/.ng-build.rc ] && exit 0
+            #!/bin/bash
+            set -eo pipefail
+            ng_build_rc=$(cat /workspace/.ng-build.rc 2>/dev/null || echo 0)
+            if [ "$ng_build_rc" != "0" ]; then
+              echo '==> ng build failed - not promoting a preview'
+              exit 0
+            fi
             source .jx/variables.sh
-            jx preview create
+
+            rc=0
+            sppreview create -dir /workspace/source 2>&1 | tee /tmp/sppreview.log || rc=$?
+
+            sppreview comment -exit-code "$rc" -log /tmp/sppreview.log \
+              -out /tmp/preview.md -summary-out /tmp/preview-summary.txt || true
+            summary=$(cat /tmp/preview-summary.txt 2>/dev/null || echo "the preview did not deploy")
+
+            failures=""
+            if [ "$rc" -ne 0 ]; then failures="sppreview create exited $rc"; fi
+            outcome=failure
+            if [ "$rc" -eq 0 ]; then outcome=success; fi
+
+            prpost -tool pr -check pr -outcome "$outcome" -cluster "${CLUSTER_ID:-}" \
+              -summary "$summary" -failures "$failures" -body-file /tmp/preview.md \
+              || echo "==> WARNING: preview comment not delivered; the check still reports what the deploy did"
+
+            exit "$rc"
   podTemplate:
     tolerations:
     - key: sku
