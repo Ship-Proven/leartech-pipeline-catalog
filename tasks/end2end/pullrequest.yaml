@@ -783,8 +783,22 @@ spec:
             # the preview (tasks/go/pullrequest.yaml). Two derivations of one fact drift:
             # a suite that computes its own namespace can probe a namespace nobody
             # deployed into and report on it.
-            export PREVIEW_NAMESPACE="$(sppreview namespace)"
-            export PREVIEW_URL="$(sppreview url -namespace "$PREVIEW_NAMESPACE" -app-name "$PREVIEW_HOST_PREFIX")"
+            #
+            # Assigned THEN checked: `export VAR="$(cmd)"` returns the export's own status,
+            # so a failing cmd left an empty namespace and this step went on to probe the
+            # cluster's own jx namespace (measured on PR 226, 2026-12-28).
+            PREVIEW_NAMESPACE="$(sppreview namespace)"
+            if [ -z "$PREVIEW_NAMESPACE" ]; then
+              echo "FAIL: sppreview namespace returned nothing. Is the leartech-checkers image pinned at this task too old for the subcommand?" >&2
+              exit 1
+            fi
+            export PREVIEW_NAMESPACE
+            PREVIEW_URL="$(sppreview url -namespace "$PREVIEW_NAMESPACE" -app-name "$PREVIEW_HOST_PREFIX")"
+            if [ -z "$PREVIEW_URL" ]; then
+              echo "FAIL: sppreview url returned nothing for $PREVIEW_NAMESPACE." >&2
+              exit 1
+            fi
+            export PREVIEW_URL
 
             # ── PREVIEW_SERVICE_URL: the app's own Service, in the cluster ──
             #
