@@ -783,8 +783,16 @@ spec:
             # the preview (tasks/go/pullrequest.yaml). Two derivations of one fact drift:
             # a suite that computes its own namespace can probe a namespace nobody
             # deployed into and report on it.
-            export PREVIEW_NAMESPACE="$(sppreview namespace)"
-            export PREVIEW_URL="$(sppreview url -namespace "$PREVIEW_NAMESPACE" -app-name "$PREVIEW_HOST_PREFIX")"
+            #
+            # Assigned THEN checked: `export VAR="$(cmd)"` returns the export's own status,
+            # so a failing cmd left an empty namespace and this step went on to probe the
+            # cluster's own jx namespace (measured on PR 226, 2026-12-28).
+            PREVIEW_NAMESPACE="$(sppreview namespace)"
+            [ -n "$PREVIEW_NAMESPACE" ] || exit 1
+            export PREVIEW_NAMESPACE
+            PREVIEW_URL="$(sppreview url -namespace "$PREVIEW_NAMESPACE" -app-name "$PREVIEW_HOST_PREFIX")"
+            [ -n "$PREVIEW_URL" ] || exit 1
+            export PREVIEW_URL
 
             # ── PREVIEW_SERVICE_URL: the app's own Service, in the cluster ──
             #
