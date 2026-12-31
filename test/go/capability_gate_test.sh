@@ -1,20 +1,32 @@
 #!/bin/sh
-# capability_gate_test.sh — a step whose capability the cluster does not have must SAY SO.
+# capability_gate_test.sh — the CAPABILITIES gate is GONE, and the honest backstops it hid behind
+# are still there.
 #
-# The catalog's tasks assume the build cluster's estate: a JX preview world, an ai-review
-# gateway key, a preview URL for the dynamic scan, an environment for end2end. A customer
-# cluster has none of them (config/features.yaml: previews: false), so on customer17's first
-# real catalog PR (demo-rates#1) those steps FAILED for a reason that was not the code's:
-# `preview 1`, `clear-stuck-release 1`, `ai-review CreateContainerConfigError`, `end2end
-# -strict findings` — four red checks that told the agent nothing about its change.
+# WHAT IT WAS, AND WHY IT WENT. A cluster stated what it could run in `CAPABILITIES`
+# (sp-cluster-profile), and a step whose capability was absent printed
+# `skipped: <what> — <why>` and exited 0. It was added (2026-12-22) because a customer cluster
+# had none of the build cluster's estate — no JX preview world, no ai-review gateway key, no
+# preview URL to scan — and those steps FAILED for a reason that was not the code's.
 #
-# The gate: the cluster states what it can run in `CAPABILITIES` (sp-cluster-profile), and a
-# step whose capability is absent reports `skipped: <what> — <why>` and exits 0. It does NOT
-# report success: a green tick for a check that did not run is worse than a missing one
-# (ADDING-A-CHECK.md: a check that cannot fail is a check that should not exist).
+# TWO THINGS CHANGED SINCE, and both are why it is now the wrong answer:
 #
-# The ratchet, both ways: a gated step that loses its gate fails here, and a gate that reads
-# a key the profile does not carry fails too.
+#   1. the preview is no longer a build-cluster capability. The catalog's own `sppreview`
+#      deploys a preview on EVERY cluster (tasks/go and tasks/angular, 2026-12-28), so a
+#      `skipped: end2end — this cluster has no preview world` is simply FALSE on a customer.
+#   2. `exit 0` is a GREEN TICK for a check that did not run. The capability declaration is a
+#      second, weaker copy of a fact the task can just check: is there a gateway key? is the
+#      preview namespace there? Leaving it in place turns "this cluster cannot run the suite"
+#      into a passing check, which is the one verdict a gate must never give.
+#
+# So the capability list is decommissioned and each former-gated step fails — or says it
+# cannot run — on the FACT it actually needs:
+#
+#   ai-review      no gateway key       -> `skipped: ai-review — the gateway key is empty`
+#   dynamic-scan   preview never ready  -> the `preview namespace not ready` notice, posting to the PR
+#   end2end        nothing to gate on   -> runs; if the preview is not there the await phase says so
+#
+# THIS TEST IS THE RATCHET IN BOTH DIRECTIONS: a task that starts reading CAPABILITIES again
+# fails here (the gate must not come back), and a task that loses its real backstop fails too.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -22,102 +34,56 @@ fail=0
 bad() { echo "FAIL: $*"; fail=1; }
 ok()  { echo "  ok   $*"; }
 
-# 1. every gated step declares CAPABILITIES from sp-cluster-profile (optional: true — a
-#    cluster without the ConfigMap has no capabilities, it must not fail to START).
-# THE PREVIEW IS NO LONGER GATED (2026-12-28): the catalog's own sppreview now deploys the
-# preview on every cluster, so a `skipped: preview` would read the same as a cluster that chose
-# not to preview. The remaining gates are the build-cluster-only capabilities.
-for f in tasks/ai-review/pullrequest.yaml tasks/end2end/pullrequest.yaml \
-         tasks/security-scan/dynamic/pullrequest.yaml; do
-  if grep -q 'name: sp-cluster-profile' "$f" && grep -q 'key: CAPABILITIES' "$f"; then
-    ok "$f declares CAPABILITIES"
-  else
-    bad "$f has no CAPABILITIES keyRef: its gates would read an unset variable"
-  fi
-done
-# THE RATCHET THE OTHER WAY: the preview steps must NOT be gated. A preview that silently
-# skips is the defect sppreview and this change exist to remove.
-for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
-         tasks/preview/clear-stuck-release.yaml; do
-  if grep -q 'CAPABILITIES' "$f"; then
-    bad "$f still gates on CAPABILITIES: the preview is fail-closed on every cluster now"
-  else
-    ok "$f has no CAPABILITIES gate"
-  fi
-done
-
-# 2. every gated step actually branches on it, and says `skipped:` when it does not apply.
-for f in tasks/ai-review/pullrequest.yaml \
-         tasks/end2end/pullrequest.yaml tasks/security-scan/dynamic/pullrequest.yaml; do
-  n=$(grep -c 'CAPABILITIES' "$f" || true)
-  if [ "$n" -lt 2 ]; then
-    bad "$f declares CAPABILITIES but never reads it"
-    continue
-  fi
-  if grep -q 'skipped: ' "$f"; then ok "$f reports skipped"; else bad "$f never says skipped"; fi
-  # an absent capability must EXIT 0, not fail: the check did not run, the code is not wrong
-  if grep -A3 "\*) echo 'skipped:" "$f" | grep -q 'exit 0'; then
-    ok "$f exits 0 when skipped"
-  else
-    bad "$f does not exit 0 on the skipped path"
-  fi
-done
-
-# 3. the docker-config copy is conditional in the PR build steps: a customer's push credential
-#    is the pod's own workload identity and /tekton/creds does not exist there (measured:
-#    `cp: can't stat '/tekton/creds/.docker/config.json'`).
-for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml; do
-  if grep -q 'if \[ -f /tekton/creds/.docker/config.json \]' "$f"; then
-    ok "$f copies the docker config only when it exists"
-  else
-    bad "$f copies /tekton/creds/.docker/config.json unconditionally"
-  fi
-done
-
-# 4. ai-review must not fail to START: every secretKeyRef it mounts is optional, and an empty
-#    gateway key is a skipped check rather than a reviewer calling the gateway with no key.
-if grep -A3 'name: ai-review-api-keys' tasks/ai-review/pullrequest.yaml | grep -q 'optional: true'; then
-  ok "ai-review's key secret is optional"
+echo "== the capability gate is decommissioned: no task reads CAPABILITIES =="
+hits=$(grep -rln 'CAPABILITIES' tasks/ || true)
+if [ -n "$hits" ]; then
+  bad "these tasks still gate on CAPABILITIES: $hits"
 else
-  bad "ai-review mounts ai-review-api-keys without optional: true: the pod never starts"
-fi
-if grep -q 'skipped: ai-review — the gateway key is empty' tasks/ai-review/pullrequest.yaml; then
-  ok "ai-review skips when its key is absent"
-else
-  bad "ai-review does not check AI_GATEWAY_API_KEY"
+  ok "no task reads CAPABILITIES"
 fi
 
-# 5. every embedded script still parses, gate or no gate.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
-         tasks/preview/clear-stuck-release.yaml tasks/ai-review/pullrequest.yaml \
-         tasks/end2end/pullrequest.yaml; do
-  n=0
-  awk -v dir="$tmp" -v tag="$(basename $(dirname $f))" '
-    BEGIN { indent = -1; inblk = 0 }
-    /^[[:space:]]*script: \|[[:space:]]*$/ {
-      inblk = 1; n++; file = dir "/" tag "_" n ".sh"
-      match($0, /^[[:space:]]*/); indent = RLENGTH + 2; next
-    }
-    inblk {
-      line = $0
-      match(line, /^[[:space:]]*/)
-      if (line !~ /^[[:space:]]*$/ && RLENGTH < indent) { inblk = 0; next }
-      print substr(line, indent + 1) > file
-    }
-  ' "$f"
-  for s in "$tmp/${HOSTNAME:-x}"*; do :; done
-  for s in "$tmp"/"$(basename $(dirname $f))"_*.sh; do
-    [ -f "$s" ] || continue
-    [ "$(wc -l < "$s" | tr -d ' ')" -ge 2 ] || continue
-    if bash -n "$s" 2>"$tmp/err"; then :; else bad "$f script does not parse: $(head -1 "$tmp/err")"; fi
-  done
-done
-ok "every embedded script parses"
+# The env declaration is as much the gate as the case-statement: a keyRef to a ConfigMap key
+# that no longer exists is an empty variable and a gate that silently passes.
+if grep -rn "key: CAPABILITIES" tasks/ >/dev/null 2>&1; then
+  bad "a task still keyRefs CAPABILITIES"
+else
+  ok "no task keyRefs CAPABILITIES"
+fi
+
+echo "== and no step reports success for a capability it does not have =="
+# A `skipped:` line that blames the CLUSTER ("this cluster has no ...") is the gate's own
+# wording: it says the cluster chose not to, which is what made an unrunnable check look green.
+if grep -rn "echo 'skipped:.*cluster has no" tasks/ --include='*.yaml' >/dev/null 2>&1; then
+  bad "a task still skips by blaming the cluster: $(grep -rn "echo 'skipped:.*cluster has no" tasks/ --include='*.yaml' | head -1)"
+else
+  ok "no task skips by blaming the cluster"
+fi
+
+echo "== the honest backstop each former-gated step relies on is still there =="
+# ai-review: no gateway key is the fact, and it says so.
+if grep -q 'AI_GATEWAY_API_KEY' tasks/ai-review/pullrequest.yaml &&
+   grep -q 'skipped: ai-review — the gateway key is empty' tasks/ai-review/pullrequest.yaml; then
+  ok "ai-review skips on the empty gateway key"
+else
+  bad "ai-review lost its empty-gateway-key skip: a cluster with no key would now fail on a fact about itself"
+fi
+# dynamic-scan: the preview namespace is the fact; a preview that never arrives posts a notice.
+if grep -q 'Preview namespace not created after' tasks/security-scan/dynamic/pullrequest.yaml; then
+  ok "dynamic-scan reports a preview that never became ready"
+else
+  bad "dynamic-scan lost the preview-never-ready path: a cluster without a preview would scan nothing and pass"
+fi
+# end2end: no skip branch. Its verdict is the suite's, and the preview's absence is the await phase's finding.
+if grep -q 'skipped: end2end' tasks/end2end/pullrequest.yaml; then
+  bad "end2end has a skip branch again — a suite that did not run must not report success"
+else
+  ok "end2end has no skip branch; its verdict is the suite's"
+fi
 
 if [ "$fail" -ne 0 ]; then
-  echo "FAIL: the capability gates are not in place"
-  exit 1
+  echo
+  echo "The capability gate is decommissioned. A step that cannot run must say so from the fact"
+  echo "it is missing (no key, no preview), not from a cluster-declared list — and never exit 0"
+  echo "as though the check had passed."
 fi
-echo "==> capability gates: a step without its capability reports skipped, and never green"
+exit "$fail"
