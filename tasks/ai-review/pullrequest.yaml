@@ -74,12 +74,6 @@ spec:
                   name: ai-review-cluster-config
                   key: CLUSTER_ID
                   optional: true
-            - name: CAPABILITIES
-              valueFrom:
-                configMapKeyRef:
-                  name: sp-cluster-profile
-                  key: CAPABILITIES
-                  optional: true
             - name: AI_STANDARDS_REPO
               valueFrom:
                 configMapKeyRef:
@@ -114,12 +108,6 @@ spec:
             # No gateway key means no review: say so and stop, rather than reporting a
             # verdict that is not one.
             # proven-by: capability_gate_test.sh
-            caps=" ${CAPABILITIES:-} "
-            case "$caps" in
-              *" ai-review "*) ;;
-              *) echo 'skipped: ai-review — this cluster has no ai-review capability (CAPABILITIES in sp-cluster-profile does not list ai-review)'
-                 exit 0 ;;
-            esac
             if [ -z "${AI_GATEWAY_API_KEY:-}" ]; then
               echo 'skipped: ai-review — the gateway key is empty (no ai-review-api-keys secret here)'
               exit 0
